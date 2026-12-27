@@ -5,6 +5,7 @@ on:
     paths:
       - 'public/devices-agent.py'
       - 'public/devices-routeros.rsc'
+      - 'public/devices-routeros-admin.rsc'
       - 'lib/devices-server.ts'
       - 'tests/devices.test.mjs'
       - 'drizzle/**'
@@ -14,6 +15,7 @@ on:
     paths:
       - 'public/devices-agent.py'
       - 'public/devices-routeros.rsc'
+      - 'public/devices-routeros-admin.rsc'
       - 'lib/devices-server.ts'
       - 'tests/devices.test.mjs'
       - 'drizzle/**'

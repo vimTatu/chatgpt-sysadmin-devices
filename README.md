@@ -2,7 +2,7 @@
 
 Manage your own computers from ChatGPT using a lightweight agent and an MCP-enabled device registry. Agents make outbound HTTPS requests only: no SSH server, incoming device ports, static IP addresses, or port forwarding are required.
 
-> **Status: early proof of concept.** A private Sites-hosted MCP plugin has been published successfully on ChatGPT Plus. Real-device enrollment and the native ChatGPT sidebar extension still require end-to-end validation. Pro and Business compatibility is planned, not yet tested. The current agent supports Bash and PowerShell scripts in explicitly launched maintenance sessions, including Linux root and Windows Administrator mode. These sessions execute commands without per-command device approval; use only on devices you own or administer.
+> **Status: early proof of concept.** A private Sites-hosted MCP plugin has been published successfully on ChatGPT Plus. Real-device enrollment and the native ChatGPT sidebar extension still require end-to-end validation. Pro and Business compatibility is planned, not yet tested. The agents support Bash, PowerShell and native RouterOS scripts in explicitly launched maintenance sessions, including Linux root, Windows Administrator and a separate RouterOS Administrator preview. These sessions execute commands without per-command device approval; use only on devices you own or administer.
 
 ## Requirements
 
@@ -263,7 +263,7 @@ See [Microsoft's task execution time limit documentation](https://learn.microsof
 
 ### Native MikroTik RouterOS agent (preview)
 
-RouterOS can run its own scripts on a persistent scheduler and make outbound HTTPS POST requests with JSON. The native agent is designed for constrained routers such as the hAP ac³ (ARM32, 256 MB RAM), without a Python runtime, container package, inbound management API, public IP, or port forwarding. The current native mode is **read-only** and does not execute arbitrary RouterOS scripts or modify network configuration. Existing Linux and Windows shell modes are unchanged.
+RouterOS can run its own scripts on a persistent scheduler and make outbound HTTPS POST requests with JSON. The native agent is designed for constrained routers such as the hAP ac³ (ARM32, 256 MB RAM), without a Python runtime, container package, inbound management API, public IP, or port forwarding. There are two native agents: the independent **read-only diagnostics** script below and the opt-in **RouterOS Administrator** script in the next section. Existing Linux and Windows shell modes are unchanged.
 
 **Prerequisites:** a recent RouterOS v7 release with native JSON, Fetch and Scheduler support. The relevant features are documented in the current v7 manual; the exact minimum supported version and actual router/CHR execution are not yet verified. Do not install on a production router before local review and testing.
 
@@ -280,13 +280,13 @@ RouterOS can run its own scripts on a persistent scheduler and make outbound HTT
 
 2. Enroll a device in your own private Devices dashboard, e.g. **MikroTik hAP ac³**, and copy its one-time device token. As with the Python agent, a separately supported, non-interactive Sites service-access bearer is required. This is not a ChatGPT login password, browser cookie, API key, or session token. The deployed prototype's actual service-access credential issuance and real-router enrollment still require validation.
 
-3. Download [devices-routeros.rsc](public/devices-routeros.rsc). In WinBox, open **System → Scripts → Add**, name the script `chatgpt-devices`, and select only the `read,test` policies. Leave **Don't Require Permissions** unchecked. Paste the file's script body into Source (do not import the file as a configuration). Edit these three local values:
+3. For read-only mode, download [devices-routeros.rsc](public/devices-routeros.rsc). In WinBox, open **System → Scripts → Add**, name the script `chatgpt-devices`, and select only the `read,test` policies. Leave **Don't Require Permissions** unchecked. Paste the file's script body into Source (do not import the file as a configuration). Edit these three local values:
 
    - `cdOrigin`: your own private Site's exact HTTPS origin, without a trailing slash.
    - `cdToken`: the device token from step 2.
    - `cdBearer`: the supported Site service-access bearer from step 2.
 
-   **Credential storage:** RouterOS script source contains these credentials in plaintext. Users who can access the script or router backups may be able to read them. Use a dedicated private router and protect script access/backups. Never publish, export, screenshot or paste the populated script into chat. Do not grant `write`, `reboot`, `policy`, or `sensitive` to this agent. If your RouterOS release reports insufficient Fetch permissions, check the approved local permissions and its version-specific documentation rather than enabling every policy or bypassing checks.
+   **Credential storage:** RouterOS script source contains these credentials in plaintext. Users who can access the script or router backups may be able to read them. Use a dedicated private router and protect script access/backups. Never publish, export, screenshot or paste the populated script into chat. Do not grant `write`, `reboot`, `policy`, or `sensitive` to the read-only agent. For full access, use the separate Administrator source below. If your RouterOS release reports insufficient Fetch permissions, check the approved local permissions and its version-specific documentation rather than enabling every policy or bypassing checks.
 
 4. Run once from the terminal and check the private dashboard for an Online device, mode **RouterOS diagnostics**:
 
@@ -326,9 +326,83 @@ Supported diagnostics (via **Router diagnostics** in the dashboard, or `run_rout
 | `socks_status` | SOCKS configuration status, version, authentication method and connection limits; no user credentials |
 | `fasttrack_stats` | IPv4 FastTrack activity, packet/byte counters and FastPath setting |
 
-List-style results are bounded to the first 24 entries and approximately 8 KB (including output truncation). A bridge port's `hw` setting is configuration, not verification of active hardware offload. The implementation includes server protocol and static source contract tests; **actual RouterOS script execution and real enrollment have not been tested**. Native script syntax, permission requirements and scheduling behavior need verification on a router or CHR before enabling further functionality.
+List-style results are bounded to the first 24 entries and approximately 8 KB (including output truncation). A bridge port's `hw` setting is configuration, not verification of active hardware offload. The implementation includes server protocol and static source contract tests; **actual RouterOS script execution and real enrollment have not been tested**. Native script syntax, permission requirements and scheduling behavior need verification on a router or CHR.
 
 Vendor reference: [RouterOS scripting](https://manual.mikrotik.com/docs/developer-guides/scripting/), [Fetch](https://manual.mikrotik.com/docs/cli-reference/tool/fetch/), [Scheduler](https://manual.mikrotik.com/docs/system-information-and-utilities/scheduler/), [device-mode](https://manual.mikrotik.com/docs/system-information-and-utilities/device-mode/), [hAP ac³ hardware](https://mikrotik.com/product/hap_ac3).
+
+### RouterOS Administrator (opt-in preview)
+
+The separate [`devices-routeros-admin.rsc`](public/devices-routeros-admin.rsc) supports arbitrary native RouterOS console scripts using the same `run_command` interface and elevated, renewable maintenance lease as the Linux and Windows agents. There is no command allowlist and there is no approval prompt on the router for each job. The owner deliberately enables the mode locally; the dashboard cannot elevate an existing read-only agent.
+
+**Important:** unrestricted administration means that an authorized script can change firewall, routes, bridge, users, services, packages and other settings permitted by its locally assigned RouterOS policies, including potentially disconnecting or rebooting the router. The agent does not bypass device-mode, physical confirmation, OS permissions or other platform restrictions. It is not the interactive WinBox terminal, and cannot answer interactive prompts. Prefer finite scripts and use noninteractive command options where applicable. Commands, purposes and captured output are retained in the owner-private Site's job log. Avoid entering passwords or requesting credential dumps. Save a protected local backup before risky changes and retain local recovery access. Do not enable this on a router you cannot physically recover until it has been tested.
+
+#### Local installation (WinBox)
+
+1. Test on a spare RouterOS v7 instance or CHR with JSON, Fetch, Scheduler, `:rndstr`, `:convert`, `:parse`, background `:execute` and `/file/read` support. The current design follows the RouterOS 7.26 manual; earlier versions are not certified. Check local device-mode, TLS trust and the clock as in the read-only setup. Save a protected local backup.
+2. If replacing the read-only agent, disable its scheduler first, stop any active script jobs, and revoke its previous device enrollment. Enroll a **new** device for Administrator mode in your own private dashboard; never run two agents using the same device token.
+3. From your local RouterOS administrator terminal, provision one dedicated RAM-backed output folder, bounded to 2 MB. Before adding it, verify the name is not already in use. It avoids writing command output to NAND and caps the capture storage used by ordinary commands.
+
+   ```routeros
+   /disk/print where slot="chatgpt-devices-output"
+   /disk/add type=tmpfs slot=chatgpt-devices-output mount-point-template="[slot]" tmpfs-max-size=2M
+   /disk/print where slot="chatgpt-devices-output"
+   /file/print where name="chatgpt-devices-output"
+   ```
+
+   Confirm the disk is mounted at `chatgpt-devices-output` and the RAM limit is set. Do not substitute a flash directory; the agent refuses to start unless it finds the dedicated, bounded tmpfs.
+
+4. In WinBox, open **System → Scripts → Add**. Name it `chatgpt-devices-admin`. Paste the body of the downloaded Administrator script into Source. Locally set `cdOrigin`, `cdToken`, `cdBearer` as described for diagnostics, and explicitly change `cdAdminOptIn` from `false` to `true`.
+5. For full administration, assign the script policies `ftp,reboot,read,write,policy,test,password,sniff,sensitive,romon`, the complete script/scheduler policy set documented for RouterOS v7. Leave **Don't Require Permissions** unchecked. The local operator must already have the corresponding authority. Review the script before enabling it. All future jobs run with those policies; use the diagnostics agent instead when full authority is not needed.
+6. Run a single invocation with the script's configured permissions:
+
+   ```routeros
+   /system/script/run chatgpt-devices-admin use-script-permissions
+   ```
+
+   Confirm the dashboard shows **RouterOS Administrator · Always on** and an active renewable lease. Queue a harmless RouterOS script such as `:put "Administrator test"` with privilege `elevated` and run the agent one more time. Confirm output and status. Queue another such as `/system/resource/print`. In a disposable test instance, verify a reversible configuration change and a deliberately failing script before enabling on a production router. Verify timeout behavior with a harmless delayed script (`:delay 20s` with a five-second timeout).
+
+7. Only after local tests pass, create the persistent 15-second schedule with the same policies. Invoking with `use-script-permissions` explicitly selects the script's configured policy set.
+
+   ```routeros
+   /system/scheduler/add name=chatgpt-devices-admin start-time=00:00:00 interval=15s on-event="/system/script/run chatgpt-devices-admin use-script-permissions" policy=ftp,reboot,read,write,policy,test,password,sniff,sensitive,romon disabled=no
+   ```
+
+   Validate run count, dashboard lease renewals and reboot recovery. One invocation handles at most one job. A long command can temporarily show the router offline, and the next poll starts a fresh lease after an extended gap. The agent uses outbound HTTPS, verifies the certificate chain, rejects redirects and requires the server to acknowledge the exact claim and session before executing. There is no inbound management listener.
+
+#### Use from ChatGPT
+
+Select the RouterOS Administrator device and use **Run command** in the dashboard, or ask ChatGPT to run a native RouterOS script via `run_command` with `privilege: "elevated"` and an explicit reason. The fixed `run_routeros_diagnostic` profiles remain available. The server limits script text to 4,096 characters and captured output to approximately 8 KB; split longer scripts into deliberate commands. These limits are not command allowlists. Jobs are single-claim and are not replayed on a new lease.
+
+The agent starts each authorized script as a RouterOS background job, captures console output in the bounded tmpfs, and removes its temporary output file. A status marker marks normal completion; script errors and missing markers report failure. The configured 5–300 second timeout is a **best-effort termination of the direct script job**, not a rollback or guarantee that separately spawned tasks stop. Reboots, network cuts or killed sessions can prevent result delivery, leaving status expired/unknown even when changes applied. If a direct job cannot be stopped or remains active after an interrupted invocation, the local agent blocks future work pending inspection. Do not automatically retry an ambiguous configuration change.
+
+#### Stop or uninstall
+
+Disable the schedule to prevent new invocations; revocation in the private dashboard prevents new server jobs and credentials from being accepted. Neither operation undoes or necessarily stops already-started work. Inspect local running jobs before removing the script or its output folder:
+
+```routeros
+/system/scheduler/disable [find name="chatgpt-devices-admin"]
+/system/script/job/print
+```
+
+Wait for the current invocation and its child to finish, or stop the identified job(s) from WinBox after reviewing their purpose. When stopped, revoke the device, remove the dedicated schedule and script, and if no other task uses it remove the agent's dedicated tmpfs:
+
+```routeros
+/system/scheduler/remove [find name="chatgpt-devices-admin"]
+/system/script/remove [find name="chatgpt-devices-admin"]
+/disk/remove [find slot="chatgpt-devices-output" type=tmpfs]
+:global cdDevicesAdminSession; :set cdDevicesAdminSession ""
+:global cdDevicesAdminLastPoll; :set cdDevicesAdminLastPoll ""
+```
+
+For a blocked agent, inspect the RouterOS job list and resulting configuration locally; do not reset the block until you've confirmed there is no orphaned job. After disabling the scheduler and completing recovery, reset the volatile block and session before any new authorized launch:
+
+```routeros
+:global cdDevicesAdminBlocked; :set cdDevicesAdminBlocked false
+:global cdDevicesAdminActiveChild; :set cdDevicesAdminActiveChild ""
+:global cdDevicesAdminSession; :set cdDevicesAdminSession ""
+```
+
+**Verification status:** the server protocol and static source contracts are tested. The Administrator script itself has not yet run on actual hardware/CHR; validate execution, output capture, error/timeout behavior, reboot startup and full-policy permissions on your version. A supported Sites service-access bearer is still required for actual enrollment. Never copy the bearer into public GitHub files or chats. See [RouterOS script permissions and execution](https://manual.mikrotik.com/docs/developer-guides/scripting/), [RAM-backed output storage](https://manual.mikrotik.com/docs/hardware/disks/), and [configuration backup/recovery](https://manual.mikrotik.com/docs/getting-started/configuration-management/).
 
 ### 6. Test from ChatGPT
 
@@ -340,7 +414,7 @@ Open a conversation with your Devices plugin enabled. Try these prompts in order
 - `On my Raspberry Pi, run ip -br addr in the active maintenance session.`
 - `Show the result of that command.`
 
-On Windows use a harmless PowerShell command such as `Get-Service` to check service status. Start a root or Administrator session before requesting elevated repairs.
+On Windows use a harmless PowerShell command such as `Get-Service` to check service status. On RouterOS Administrator start with `/system/resource/print`. Start a root or Administrator session before requesting elevated repairs.
 
 The tools are `list_devices`, `run_hostname`, `run_routeros_diagnostic`, `run_command`, `get_job_result`, and `cancel_job`. The dashboard provides **Run command** for devices with an active maintenance session and shows the current mode, purpose, progress and captured output. Jobs are bound to one device and the exact active session. A queue acknowledgement does not mean a script ran. ChatGPT may separately request confirmation for actions; the device itself does not prompt per command.
 
@@ -359,7 +433,7 @@ The tools are `list_devices`, `run_hostname`, `run_routeros_diagnostic`, `run_co
 ## Security model
 
 - Devices are scoped to the authenticated Sites owner; device tokens are stored as hashes in the registry.
-- Diagnostics mode has no arbitrary shell access. User/root/admin modes are explicit at process launch and use a locally selected bounded session or an opt-in always-on mode with renewable short leases. Linux uses Bash; Windows uses the system Windows PowerShell executable. Root and Administrator modes inherit the OS-granted privileges and do not bypass OS elevation checks.
+- Diagnostics mode has no arbitrary shell access. User/root/admin modes are explicit at process launch and use a locally selected bounded session or an opt-in always-on mode with renewable short leases. Linux uses Bash; Windows uses the system Windows PowerShell executable. Root and Administrator modes inherit the OS-granted privileges and do not bypass OS elevation checks. RouterOS has a separate locally enabled Administrator script, using a continuous lease, native script policies and best-effort direct-job timeout.
 - Shell requests are bound to the authenticated device, privilege and current session. Before execution the agent verifies the job and obtains a fresh claim acknowledgement; cancelled, revoked, stale or wrong-session jobs cannot start. No command allowlist is applied to active shell sessions.
 - Elevated access is intentionally powerful. The private Site is a trusted command issuer; do not enable root/admin mode on third-party or unmanaged devices. The agent logs job IDs and reasons, and the dashboard stores command history and output. Treat output as untrusted data; never place secrets in scripts.
 - No inbound device listener or SSH is required. The agent contacts only the configured HTTPS origin and does not follow redirects. Windows agent credentials are encrypted using DPAPI.
