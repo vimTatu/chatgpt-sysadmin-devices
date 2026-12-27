@@ -12,6 +12,9 @@ export const devices = sqliteTable("devices", {
   platform: text("platform"),
   arch: text("arch"),
   revokedAt: integer("revoked_at"),
+  agentMode: text("agent_mode").notNull().default("diagnostics"),
+  sessionId: text("session_id"),
+  sessionExpiresAt: integer("session_expires_at"),
 }, t => [uniqueIndex("device_token").on(t.tokenHash), index("device_owner").on(t.owner)]);
 
 export const jobs = sqliteTable("jobs", {
@@ -19,6 +22,11 @@ export const jobs = sqliteTable("jobs", {
   deviceId: text("device_id").notNull().references(() => devices.id),
   owner: text("owner").notNull(),
   command: text("command").notNull(),
+  kind: text("kind").notNull().default("hostname"),
+  privilege: text("privilege").notNull().default("user"),
+  reason: text("reason").notNull().default(""),
+  timeoutSeconds: integer("timeout_seconds").notNull().default(120),
+  sessionId: text("session_id"),
   status: text("status").notNull(),
   createdAt: integer("created_at").notNull(),
   startedAt: integer("started_at"),

@@ -29,3 +29,8 @@ jobs:
         with:
           python-version: '3.12'
       - run: python tests/test_agent.py
+      - name: Verify root mode on hosted Linux
+        if: runner.os == 'Linux' && github.event_name != 'pull_request'
+        run: |
+          sudo -n -H /usr/bin/python3 public/devices-agent.py --mode root --self-test
+          sudo -n -H /usr/bin/python3 tests/test_agent.py
