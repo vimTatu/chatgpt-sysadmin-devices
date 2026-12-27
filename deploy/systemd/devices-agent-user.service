@@ -1,0 +1,19 @@
+# Install in ~/.config/systemd/user. Never run this unit in the system manager.
+[Unit]
+Description=ChatGPT Sysadmin Devices (user maintenance)
+StartLimitIntervalSec=300
+StartLimitBurst=5
+
+[Service]
+Type=simple
+WorkingDirectory=%h
+ExecStart=/usr/bin/python3 -u %h/.local/lib/devices-agent/devices-agent.py --mode user --always-on
+UMask=0077
+Restart=on-failure
+RestartSec=15s
+RestartPreventExitStatus=2 78
+KillSignal=SIGTERM
+TimeoutStopSec=25s
+
+[Install]
+WantedBy=default.target

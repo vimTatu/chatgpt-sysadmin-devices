@@ -1,0 +1,23 @@
+# Explicit opt-in root service. Enroll root locally before enabling.
+[Unit]
+Description=ChatGPT Sysadmin Devices (root maintenance)
+Wants=network-online.target
+After=network-online.target
+StartLimitIntervalSec=300
+StartLimitBurst=5
+
+[Service]
+Type=simple
+User=root
+Group=root
+WorkingDirectory=/opt/devices-agent
+ExecStart=/usr/bin/python3 -u /opt/devices-agent/devices-agent.py --mode root --always-on
+UMask=0077
+Restart=on-failure
+RestartSec=15s
+RestartPreventExitStatus=2 78
+KillSignal=SIGTERM
+TimeoutStopSec=25s
+
+[Install]
+WantedBy=multi-user.target

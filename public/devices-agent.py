@@ -27,6 +27,7 @@ WINDOWS = os.name == "nt"
 MAX_COMMAND = 4096
 MAX_OUTPUT_BYTES = 8000
 MAX_SESSION_MINUTES = 480
+CONTINUOUS_LEASE_SECONDS = 600
 
 
 def config_path():
@@ -383,6 +384,78 @@ def process_job(job, mode, conf, session_id=None, deadline=None):
     print("Job completed (exit code %s)" % code, flush=True)
 
 
+def poll_loop(conf, mode, session_minutes=60, always_on=False):
+    """Continuously poll only after an explicit launch; lease renewal is device-initiated."""
+    session_id = str(uuid.uuid4()) if mode != "diagnostics" else None
+    deadline = time.monotonic() + session_minutes * 60 if session_id and not always_on else None
+    lease_deadline = None
+    auth_failed = False
+    server_outdated = False
+    interval = 3
+    try:
+        while deadline is None or time.monotonic() < deadline:
+            try:
+                now = time.monotonic()
+                # Reconnection after a missed lease creates a distinct session
+                # rather than reactivating old queued/claimed work.
+                if always_on and lease_deadline is not None and now >= lease_deadline:
+                    session_id = str(uuid.uuid4())
+                    lease_deadline = None
+                payload = {"hostname": socket.gethostname(), "platform": platform.system(),
+                           "arch": platform.machine(), "agent_mode": mode}
+                if session_id:
+                    remaining = CONTINUOUS_LEASE_SECONDS if always_on else int(deadline - now)
+                    if remaining <= 0:
+                        break
+                    payload.update(session_id=session_id, session_remaining_seconds=remaining)
+                    if always_on:
+                        payload["session_continuous"] = True
+                info = post("/api/agent/poll", payload, conf)
+                interval = max(3, min(30, int(info.get("poll_after_seconds", 3))))
+                if always_on:
+                    if "session_id" not in info or "session_continuous" not in info:
+                        print("Always-on mode needs the updated Devices server. Stopping.", file=sys.stderr, flush=True)
+                        server_outdated = True
+                        return 78
+                    lease = info.get("lease_seconds")
+                    if (info.get("session_id") != session_id or info.get("session_continuous") is not True
+                            or type(lease) is not int or not 0 < lease <= CONTINUOUS_LEASE_SECONDS):
+                        # No shell execution unless this exact lease is acknowledged.
+                        # Create a fresh session if the server let the old one expire.
+                        session_id = str(uuid.uuid4())
+                        lease_deadline = None
+                        time.sleep(interval)
+                        continue
+                    lease_deadline = now + lease
+                job = info.get("job")
+                if job:
+                    process_job(job, mode, conf, session_id, lease_deadline if always_on else deadline)
+            except urllib.error.HTTPError as e:
+                print("Connection or job rejected (HTTP %s). Check enrollment and job status." % e.code,
+                      file=sys.stderr, flush=True)
+                if e.code in (401, 403):
+                    auth_failed = True
+                    print("Authorization rejected; agent stopped. Re-enroll or restore credentials locally.", file=sys.stderr, flush=True)
+                    # An intentionally stopped background agent must not keep
+                    # restarting after revocation. Invalid credentials fail shut.
+                    return 0 if always_on else 1
+                interval = 3 if e.code == 409 else 15
+            except (OSError, ValueError, KeyError, TypeError):
+                print("Connection failed. Retrying in 15 seconds.", file=sys.stderr, flush=True)
+                interval = 15
+            if deadline is not None:
+                interval = min(interval, max(0, deadline - time.monotonic()))
+            time.sleep(interval)
+    finally:
+        if session_id and not auth_failed and not server_outdated:
+            try:
+                post("/api/agent/end_session", {"session_id": session_id}, conf)
+            except (OSError, ValueError):
+                pass
+            print("Maintenance session closed.", flush=True)
+    return 0
+
+
 def main():
     parser = argparse.ArgumentParser(description="Devices agent (Linux, Windows)")
     modes = parser.add_mutually_exclusive_group()
@@ -391,13 +464,18 @@ def main():
     parser.add_argument("--origin", help="Own Site's HTTPS origin; used with --configure")
     parser.add_argument("--mode", choices=["diagnostics", "user", "root", "admin"], default="diagnostics",
                         help="Explicit session privileges; root/admin require an elevated OS token")
-    parser.add_argument("--session-minutes", type=int, default=60,
-                        help="Maintenance session duration (1–480 minutes; default 60)")
+    duration = parser.add_mutually_exclusive_group()
+    duration.add_argument("--session-minutes", type=int,
+                          help="Maintenance session duration (1–480 minutes; default 60)")
+    duration.add_argument("--always-on", action="store_true",
+                          help="Keep the selected maintenance mode running via short renewable leases until stopped")
     args = parser.parse_args()
     if args.origin and not args.configure:
         parser.error("--origin requires --configure")
-    if not 1 <= args.session_minutes <= MAX_SESSION_MINUTES:
+    if args.session_minutes is not None and not 1 <= args.session_minutes <= MAX_SESSION_MINUTES:
         parser.error("--session-minutes must be 1–480")
+    if args.always_on and args.mode == "diagnostics":
+        parser.error("Diagnostics already run continuously; --always-on requires --mode user, root or admin")
     try:
         mode = agent_mode(args)
     except (ValueError, OSError) as exc:
@@ -409,53 +487,28 @@ def main():
     try:
         conf = configure(args.origin or ORIGIN) if args.configure else load_config()
     except (OSError, ValueError, KeyError):
-        raise SystemExit("Could not load or save credentials. Check the Site origin and run --configure.")
+        print("Could not load or save credentials. Check the Site origin and run --configure.", file=sys.stderr, flush=True)
+        return 78
     print("Starting Devices agent for " + conf["origin"] + ". Mode: " + mode, flush=True)
-    session_id = str(uuid.uuid4()) if mode != "diagnostics" else None
-    deadline = time.monotonic() + args.session_minutes * 60 if session_id else None
-    if session_id:
-        print("WARNING: commands execute without local prompts for %d minutes with this OS identity." %
-              args.session_minutes, flush=True)
-        print("Stop with Ctrl+C. Use only your private, trusted Devices deployment.", flush=True)
-    interval = 3
-    try:
-        while deadline is None or time.monotonic() < deadline:
-            try:
-                payload = {"hostname": socket.gethostname(), "platform": platform.system(),
-                           "arch": platform.machine(), "agent_mode": mode}
-                if session_id:
-                    remaining = int(deadline - time.monotonic())
-                    if remaining <= 0:
-                        break
-                    payload.update(session_id=session_id, session_remaining_seconds=remaining)
-                info = post("/api/agent/poll", payload, conf)
-                interval = max(3, min(30, int(info.get("poll_after_seconds", 3))))
-                job = info.get("job")
-                if job:
-                    process_job(job, mode, conf, session_id, deadline)
-            except urllib.error.HTTPError as e:
-                print("Connection or job rejected (HTTP %s). Check enrollment and job status." % e.code,
-                      file=sys.stderr, flush=True)
-                if e.code in (401, 403):
-                    return 1
-                interval = 3 if e.code == 409 else 15
-            except (OSError, ValueError, KeyError, TypeError):
-                print("Connection failed. Retrying in 15 seconds.", file=sys.stderr, flush=True)
-                interval = 15
-            if deadline is not None:
-                interval = min(interval, max(0, deadline - time.monotonic()))
-            time.sleep(interval)
-    finally:
-        if session_id:
-            try:
-                post("/api/agent/end_session", {"session_id": session_id}, conf)
-            except (OSError, ValueError):
-                pass
-            print("Maintenance session closed.", flush=True)
-    return 0
+    if mode != "diagnostics":
+        if args.always_on:
+            print("WARNING: always-on maintenance enables commands without local prompts until stopped. "
+                  "The device renews a 10-minute lease while connected.", flush=True)
+        else:
+            print("WARNING: commands execute without local prompts for %d minutes with this OS identity." %
+                  (args.session_minutes or 60), flush=True)
+        print("Stop with Ctrl+C or your service manager. Use only your private, trusted Devices deployment.", flush=True)
+    return poll_loop(conf, mode, args.session_minutes or 60, args.always_on)
+
+
+def request_shutdown(_signal, _frame):
+    raise KeyboardInterrupt
 
 
 if __name__ == "__main__":
+    # systemd sends SIGTERM when stopped. Use the same cleanup as Ctrl+C;
+    # forced termination or power loss still lets the server-side lease expire.
+    signal.signal(signal.SIGTERM, request_shutdown)
     try:
         raise SystemExit(main())
     except KeyboardInterrupt:

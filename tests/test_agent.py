@@ -8,6 +8,7 @@ import socket
 import tempfile
 import time
 import uuid
+import urllib.error
 import unittest
 from unittest.mock import patch
 
@@ -167,6 +168,48 @@ class AgentTests(unittest.TestCase):
             agent.process_job(job, "diagnostics", self.conf, None, None)
             execute.assert_not_called()
             self.assertEqual(post.call_args.args[0], "/api/agent/decline")
+
+    def test_always_on_renews_beyond_24_hours(self):
+        clock = [0]
+        sessions = []
+        def post(path, payload, conf):
+            self.assertEqual(path, "/api/agent/poll")
+            if clock[0] >= 25 * 3600:
+                raise urllib.error.HTTPError("https://example.test", 401, "revoked", {}, None)
+            self.assertTrue(payload["session_continuous"])
+            self.assertEqual(payload["session_remaining_seconds"], 600)
+            sessions.append(payload["session_id"])
+            return {"session_id": payload["session_id"], "session_continuous": True,
+                    "lease_seconds": 600, "job": None}
+        # Simulate 25 hours with 5-minute clock jumps and a final revoke.
+        def sleep(_seconds):
+            clock[0] += 300
+        with patch.object(agent.time, "monotonic", side_effect=lambda: clock[0]), patch.object(agent.time, "sleep", side_effect=sleep), patch.object(agent, "post", side_effect=post):
+            self.assertEqual(agent.poll_loop(self.conf, "root", always_on=True), 0)
+        self.assertGreater(len(sessions), 288)
+        self.assertEqual(len(set(sessions)), 1)
+
+    def test_always_on_outage_rotates_session(self):
+        clock = [0]
+        sessions = []
+        def post(path, payload, conf):
+            self.assertEqual(path, "/api/agent/poll")
+            sessions.append(payload["session_id"])
+            if len(sessions) == 2:
+                raise urllib.error.HTTPError("https://example.test", 403, "revoked", {}, None)
+            return {"session_id": payload["session_id"], "session_continuous": True,
+                    "lease_seconds": 600, "job": None}
+        def sleep(_seconds):
+            clock[0] += 601
+        with patch.object(agent.time, "monotonic", side_effect=lambda: clock[0]), patch.object(agent.time, "sleep", side_effect=sleep), patch.object(agent, "post", side_effect=post):
+            self.assertEqual(agent.poll_loop(self.conf, "admin", always_on=True), 0)
+        self.assertEqual(len(sessions), 2)
+        self.assertNotEqual(sessions[0], sessions[1])
+
+    def test_always_on_requires_server_acknowledgement(self):
+        with patch.object(agent, "post", return_value={"job": {"command":"echo bad"}}), patch.object(agent, "process_job") as process:
+            self.assertEqual(agent.poll_loop(self.conf, "root", always_on=True), 78)
+            process.assert_not_called()
 
 
 if __name__ == "__main__":

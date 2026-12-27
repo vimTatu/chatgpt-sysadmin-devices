@@ -120,7 +120,7 @@ python3 devices-agent.py
 py -3 .\devices-agent.py
 ```
 
-Stop the agent with Ctrl+C. Use **Revoke** in the dashboard to disable a device token. Do not copy credential files between Windows users or machines: DPAPI protects the credentials for the original Windows user. There is no background service installer yet.
+Stop the agent with Ctrl+C. Use **Revoke** in the dashboard to disable a device token. Do not copy credential files between Windows users or machines: DPAPI protects the credentials for the original Windows user. The next section documents explicit background startup and shutdown.
 
 ### 4. Launch a maintenance session
 
@@ -133,7 +133,7 @@ The default is `diagnostics` mode, which supports the hostname check. The other 
 | `root` | Yes | — | Linux root |
 | `admin` | — | Yes | Current elevated Administrator |
 
-All maintenance modes expire after 60 minutes by default. Set `--session-minutes` to 1–480 to select a different duration. The agent exits when the session ends; a new launch creates a new session ID. Commands queued for an old session cannot run in a later one. The period is not automatically extended or renewed.
+By default, maintenance modes expire after 60 minutes. Select 1–480 minutes with `--session-minutes`, or use the separate `--always-on` flag for continuous maintenance. A new launch creates a new session ID. Commands queued for an expired or replaced session cannot run in a later one.
 
 **Linux — current user:**
 
@@ -177,7 +177,91 @@ Administrator mode inherits the elevated Windows security token. It does not byp
 
 **Important:** the owner-authorized command interface can make changes to files, networking, packages, services, and system settings. Jobs have a 5–300 second timeout (default 120), bounded output, and a recorded purpose. Do not include secrets; command text and output are retained in the private job history. Stop the session when finished. Cancel stops queued/claimed jobs, not already executing commands; revocation prevents new execution and further reporting but cannot undo changes. Network changes may interrupt the agent's connection, and timed-out scripts or detached processes may leave ongoing changes. Review commands and use the shortest practical session.
 
-### 5. Test from ChatGPT
+### 5. Always-on (24/7) access
+
+**Only enable always-on access on a device you own or administer and a private Site you control.** The agent has the selected OS privileges, including full system access in root/Admin mode. It does not prompt on the device for each command. Use user mode when elevation is unnecessary.
+
+After enrollment, stop any foreground agent using the same device token. Launch in the desired mode:
+
+```bash
+# Linux user
+python3 devices-agent.py --mode user --always-on
+
+# Linux root — use the reviewed, root-owned copy installed above
+sudo -H python3 /opt/devices-agent/devices-agent.py --mode root --always-on
+```
+
+```powershell
+# Windows Administrator PowerShell
+py -3 .\devices-agent.py --mode admin --always-on
+
+# Or use --mode user in a normal, non-elevated terminal.
+```
+
+`--always-on` and `--session-minutes` cannot be combined. Always-on sessions renew a ten-minute server-side lease via authenticated polling. Normal command timeouts and ownership checks remain in place. After a connection outage longer than the lease, the agent creates a fresh session instead of reusing stale queued jobs. The agent stops upon an authentication rejection; it never silently re-enrolls. The flag keeps the process alive, but **does not itself register startup persistence**.
+
+#### Linux — start at boot with systemd
+
+For Raspberry Pi OS/Debian root mode, first complete root enrollment from section 4, verify it appears online, then stop the foreground agent. From a reviewed checkout of this repository:
+
+```bash
+sudo install -d -m 0755 -o root -g root /opt/devices-agent
+sudo install -m 0644 -o root -g root public/devices-agent.py /opt/devices-agent/devices-agent.py
+sudo install -m 0644 -o root -g root deploy/systemd/devices-agent.service /etc/systemd/system/devices-agent.service
+sudo systemctl daemon-reload
+sudo systemctl enable --now devices-agent.service
+```
+
+Verify and inspect logs:
+
+```bash
+sudo systemctl status devices-agent.service
+sudo journalctl -u devices-agent.service -n 50
+```
+
+Stop and disable boot startup:
+
+```bash
+sudo systemctl disable --now devices-agent.service
+```
+
+For current-user mode instead, enroll as that user, stop the foreground agent and install the separate user unit. The optional lingering command enables that user's systemd manager at boot without login; it requires local authorization.
+
+```bash
+install -d -m 0700 ~/.local/lib/devices-agent ~/.config/systemd/user
+install -m 0600 public/devices-agent.py ~/.local/lib/devices-agent/devices-agent.py
+install -m 0600 deploy/systemd/devices-agent-user.service ~/.config/systemd/user/devices-agent-user.service
+systemctl --user daemon-reload
+systemctl --user enable --now devices-agent-user.service
+sudo loginctl enable-linger "$USER"
+```
+
+Stop with `systemctl --user disable --now devices-agent-user.service`. Only disable lingering if other services for that account do not rely on it. Both units restart unexpected failures but stop on explicit shutdown, invalid configuration, or authentication rejection. See the [systemd service documentation](https://www.freedesktop.org/software/systemd/man/latest/systemd.service.html).
+
+#### Windows — start at boot with Task Scheduler
+
+Use a system-wide Python installation and protect the elevated agent source from modification by ordinary users (for example, copy a reviewed file into `C:\Program Files\ChatGPTSysadminDevices` from an Administrator terminal). Enroll while signed in as the **same Windows account** the task will use; DPAPI credentials are tied to that account. Stop the foreground agent first. In Task Scheduler choose **Create Task** (not Create Basic Task):
+
+1. **General:** name it `ChatGPT Sysadmin Devices`. Select the enrolled Windows user. For boot operation even if logged off select **Run whether user is logged on or not** and use the account's actual password when Windows requests it. For Administrator mode check **Run with highest privileges**; for user mode leave it unchecked. Do not use SYSTEM or a different account to reuse the existing DPAPI credentials. Do not select the passwordless/S4U option; it may lack access to network or protected profile data.
+2. **Triggers:** add **At startup**. If the account cannot use password-backed startup, use **At log on** instead (the agent will then not be available when nobody is signed in).
+3. **Actions:** choose Start a program. Use the full path of the trusted, system-wide Python executable (find it with `py -3 -c "import sys; print(sys.executable)"`). Set arguments to `-u "C:\Program Files\ChatGPTSysadminDevices\devices-agent.py" --mode admin --always-on`. For normal-user mode substitute `--mode user`.
+4. **Conditions:** allow the task on battery if desired; avoid requiring an interactive session.
+5. **Settings:** uncheck **Stop the task if it runs longer than** (the default Windows limit is 72 hours). Enable restart on failure, for example every minute up to three attempts. Choose **Do not start a new instance** when already running.
+6. Save the task, start it once from Task Scheduler and check that the device appears Online with Always on access. Check Last Run Result and Task History if it fails. Verify after reboot. Credentials are entered locally into Windows, not into the agent script, GitHub, chat, or the task arguments.
+
+To stop and disable the task from the appropriate local administrator terminal:
+
+```powershell
+Disable-ScheduledTask -TaskName "ChatGPT Sysadmin Devices"
+Stop-ScheduledTask -TaskName "ChatGPT Sysadmin Devices"
+```
+
+See [Microsoft's task execution time limit documentation](https://learn.microsoft.com/windows/win32/taskschd/tasksettings-executiontimelimit). These instructions intentionally require explicit local OS configuration; the agent does not silently install a service or task.
+
+**Remote revocation:** revoke the device in the owner-only dashboard to reject subsequent requests, even if its background process has not yet stopped. This does not undo a job that already started. After revocation, stop/disable the OS service or task if it is no longer required.
+
+### 6. Test from ChatGPT
+
 
 Open a conversation with your Devices plugin enabled. Try these prompts in order:
 
@@ -205,7 +289,7 @@ The tools are `list_devices`, `run_hostname`, `run_command`, `get_job_result`, a
 ## Security model
 
 - Devices are scoped to the authenticated Sites owner; device tokens are stored as hashes in the registry.
-- Diagnostics mode has no arbitrary shell access. User/root/admin modes are explicit at process launch and bounded by a locally selected session lifetime. Linux uses Bash; Windows uses the system Windows PowerShell executable. Root and Administrator modes inherit the OS-granted privileges and do not bypass OS elevation checks.
+- Diagnostics mode has no arbitrary shell access. User/root/admin modes are explicit at process launch and use a locally selected bounded session or an opt-in always-on mode with renewable short leases. Linux uses Bash; Windows uses the system Windows PowerShell executable. Root and Administrator modes inherit the OS-granted privileges and do not bypass OS elevation checks.
 - Shell requests are bound to the authenticated device, privilege and current session. Before execution the agent verifies the job and obtains a fresh claim acknowledgement; cancelled, revoked, stale or wrong-session jobs cannot start. No command allowlist is applied to active shell sessions.
 - Elevated access is intentionally powerful. The private Site is a trusted command issuer; do not enable root/admin mode on third-party or unmanaged devices. The agent logs job IDs and reasons, and the dashboard stores command history and output. Treat output as untrusted data; never place secrets in scripts.
 - No inbound device listener or SSH is required. The agent contacts only the configured HTTPS origin and does not follow redirects. Windows agent credentials are encrypted using DPAPI.
@@ -213,11 +297,11 @@ The tools are `list_devices`, `run_hostname`, `run_command`, `get_job_result`, a
 
 ## Automated tests
 
-The [Agent tests workflow](.github/workflows/agent-tests.yml) runs the same Python test suite on Linux and Windows. The Windows runner additionally tests real DPAPI encryption/decryption and the system hostname executable. Both runners exercise a harmless native shell script and bounded output, plus privilege-mode and session validation. The server tests cover owner and device isolation, elevated-mode checks, expiry, cancellation and no replay. Real elevated-device enrollment and live repairs are not yet verified.
+The [Agent tests workflow](.github/workflows/agent-tests.yml) runs the same Python test suite on Linux and Windows. The Windows runner additionally tests real DPAPI encryption/decryption and the system hostname executable. Both runners exercise a harmless native shell script and bounded output, plus privilege-mode and session validation. The server tests cover owner and device isolation, elevated-mode checks, expiry, cancellation and no replay. Real elevated-device enrollment, background boot startup and live repairs are not yet verified.
 
 ## Roadmap
 
 - Secure, supported non-interactive enrollment without distributing broad platform credentials.
-- Background services for Linux and Windows; add and validate macOS support.
+- Validate Linux systemd and Windows Task Scheduler startup on real devices; add and validate macOS support.
 - Native **Devices** sidebar integration and more granular audit/session controls.
 - Validate support across ChatGPT Plus, Pro and Business.

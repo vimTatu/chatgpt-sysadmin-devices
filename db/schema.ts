@@ -15,6 +15,7 @@ export const devices = sqliteTable("devices", {
   agentMode: text("agent_mode").notNull().default("diagnostics"),
   sessionId: text("session_id"),
   sessionExpiresAt: integer("session_expires_at"),
+  sessionContinuous: integer("session_continuous").notNull().default(0),
 }, t => [uniqueIndex("device_token").on(t.tokenHash), index("device_owner").on(t.owner)]);
 
 export const jobs = sqliteTable("jobs", {
