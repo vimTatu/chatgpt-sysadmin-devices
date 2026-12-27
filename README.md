@@ -9,6 +9,7 @@ Manage your own computers from ChatGPT using a lightweight agent and an MCP-enab
 - A ChatGPT account with access to ChatGPT Sites and permission to create a Sites-hosted MCP plugin.
 - An owner-private Site with D1 storage and a supported non-interactive Sites service-access credential for each agent.
 - For the agent: Raspberry Pi OS/Debian Linux or Windows 10/11, Python 3.10+, an outbound internet connection, and a local user account. Linux root and Windows Administrator modes require the corresponding elevated OS token. The prototype uses only Python's standard library.
+- For the native MikroTik preview: recent RouterOS v7 with JSON serialization/deserialization, HTTPS Fetch, Scheduler, and a trusted TLS certificate chain. Python and containers are not required.
 - For development: Git, Node.js 22.13 or later, and npm.
 
 ## Installation
@@ -44,7 +45,7 @@ See OpenAI's [Hosting a plugin with ChatGPT Sites](https://help.openai.com/en/ar
 
 ### 3. Install and enroll an agent
 
-Use the same Python agent on Linux and Windows. No separate server or Python packages are required on the device.
+Use the same Python agent on Linux and Windows, or the separate native RouterOS script below. No separate server or Python packages are required on the device.
 
 #### Raspberry Pi / Debian
 
@@ -260,6 +261,75 @@ See [Microsoft's task execution time limit documentation](https://learn.microsof
 
 **Remote revocation:** revoke the device in the owner-only dashboard to reject subsequent requests, even if its background process has not yet stopped. This does not undo a job that already started. After revocation, stop/disable the OS service or task if it is no longer required.
 
+### Native MikroTik RouterOS agent (preview)
+
+RouterOS can run its own scripts on a persistent scheduler and make outbound HTTPS POST requests with JSON. The native agent is designed for constrained routers such as the hAP ac³ (ARM32, 256 MB RAM), without a Python runtime, container package, inbound management API, public IP, or port forwarding. The current native mode is **read-only** and does not execute arbitrary RouterOS scripts or modify network configuration. Existing Linux and Windows shell modes are unchanged.
+
+**Prerequisites:** a recent RouterOS v7 release with native JSON, Fetch and Scheduler support. The relevant features are documented in the current v7 manual; the exact minimum supported version and actual router/CHR execution are not yet verified. Do not install on a production router before local review and testing.
+
+1. Confirm the router version and device-mode settings in a local WinBox terminal. Check that its clock, DNS, and certificate trust work. Test native JSON support:
+
+   ```routeros
+   /system/resource/print
+   /system/device-mode/print
+   :put [:serialize to=json options=json.no-string-conversion value=({"ok"=true})]
+   :put ([:deserialize from=json options=json.no-string-conversion value="{\"ok\":true}"]->"ok")
+   ```
+
+   If Fetch or Scheduler is restricted by device-mode, consult the vendor manual; any feature change must be authorized locally and can require physical confirmation and a reboot. Never disable certificate validation.
+
+2. Enroll a device in your own private Devices dashboard, e.g. **MikroTik hAP ac³**, and copy its one-time device token. As with the Python agent, a separately supported, non-interactive Sites service-access bearer is required. This is not a ChatGPT login password, browser cookie, API key, or session token. The deployed prototype's actual service-access credential issuance and real-router enrollment still require validation.
+
+3. Download [devices-routeros.rsc](public/devices-routeros.rsc). In WinBox, open **System → Scripts → Add**, name the script `chatgpt-devices`, and select only the `read,test` policies. Leave **Don't Require Permissions** unchecked. Paste the file's script body into Source (do not import the file as a configuration). Edit these three local values:
+
+   - `cdOrigin`: your own private Site's exact HTTPS origin, without a trailing slash.
+   - `cdToken`: the device token from step 2.
+   - `cdBearer`: the supported Site service-access bearer from step 2.
+
+   **Credential storage:** RouterOS script source contains these credentials in plaintext. Users who can access the script or router backups may be able to read them. Use a dedicated private router and protect script access/backups. Never publish, export, screenshot or paste the populated script into chat. Do not grant `write`, `reboot`, `policy`, or `sensitive` to this agent. If your RouterOS release reports insufficient Fetch permissions, check the approved local permissions and its version-specific documentation rather than enabling every policy or bypassing checks.
+
+4. Run once from the terminal and check the private dashboard for an Online device, mode **RouterOS diagnostics**:
+
+   ```routeros
+   /system/script/run chatgpt-devices
+   ```
+
+   Queue **Hostname** or **System resources**, then run the script again and confirm the result. If the run fails, inspect the local log for a generic error. Avoid exposing the request headers or populated Source. The agent validates TLS, refuses redirects, and never evaluates returned text as code.
+
+5. Once the test succeeds, schedule the agent to run continuously (every 15 seconds, including after router restarts):
+
+   ```routeros
+   /system/scheduler/add name=chatgpt-devices on-event=chatgpt-devices start-time=00:00:00 interval=15s policy=read,test disabled=no
+   ```
+
+   Check Scheduler's Run Count, verify the dashboard stays online, and verify again after a normal maintenance reboot. Only one invocation should run at a time. A failed HTTPS poll is retried on a later invocation; job results are not silently replayed. The scheduler does not bypass local device-mode restrictions. No maintenance lease is needed for the read-only RouterOS profiles.
+
+6. To stop, disable the scheduler locally. To uninstall, remove the schedule and script, and revoke the device in the dashboard:
+
+   ```routeros
+   /system/scheduler/disable [find name="chatgpt-devices"]
+   /system/scheduler/remove [find name="chatgpt-devices"]
+   /system/script/remove [find name="chatgpt-devices"]
+   ```
+
+   Dashboard revocation rejects subsequent agent requests; it does not automatically remove or disable the router's scheduler. Rotate the service credential if it was exposed.
+
+Supported diagnostics (via **Router diagnostics** in the dashboard, or `run_routeros_diagnostic` followed by `get_job_result`):
+
+| Profile | Output |
+| --- | --- |
+| `resource` | RouterOS/board version, architecture, uptime, CPU, memory and storage |
+| `interfaces` | Interface names, types, operational state and MTU |
+| `ipv4_addresses` | IPv4 address and interface assignments |
+| `default_routes` | IPv4 default gateways, routing tables and route status |
+| `bridge_ports` | Bridge membership, configured hardware offload, VLAN PVID and disabled status |
+| `socks_status` | SOCKS configuration status, version, authentication method and connection limits; no user credentials |
+| `fasttrack_stats` | IPv4 FastTrack activity, packet/byte counters and FastPath setting |
+
+List-style results are bounded to the first 24 entries and approximately 8 KB (including output truncation). A bridge port's `hw` setting is configuration, not verification of active hardware offload. The implementation includes server protocol and static source contract tests; **actual RouterOS script execution and real enrollment have not been tested**. Native script syntax, permission requirements and scheduling behavior need verification on a router or CHR before enabling further functionality.
+
+Vendor reference: [RouterOS scripting](https://manual.mikrotik.com/docs/developer-guides/scripting/), [Fetch](https://manual.mikrotik.com/docs/cli-reference/tool/fetch/), [Scheduler](https://manual.mikrotik.com/docs/system-information-and-utilities/scheduler/), [device-mode](https://manual.mikrotik.com/docs/system-information-and-utilities/device-mode/), [hAP ac³ hardware](https://mikrotik.com/product/hap_ac3).
+
 ### 6. Test from ChatGPT
 
 
@@ -272,7 +342,7 @@ Open a conversation with your Devices plugin enabled. Try these prompts in order
 
 On Windows use a harmless PowerShell command such as `Get-Service` to check service status. Start a root or Administrator session before requesting elevated repairs.
 
-The tools are `list_devices`, `run_hostname`, `run_command`, `get_job_result`, and `cancel_job`. The dashboard provides **Run command** for devices with an active maintenance session and shows the current mode, purpose, progress and captured output. Jobs are bound to one device and the exact active session. A queue acknowledgement does not mean a script ran. ChatGPT may separately request confirmation for actions; the device itself does not prompt per command.
+The tools are `list_devices`, `run_hostname`, `run_routeros_diagnostic`, `run_command`, `get_job_result`, and `cancel_job`. The dashboard provides **Run command** for devices with an active maintenance session and shows the current mode, purpose, progress and captured output. Jobs are bound to one device and the exact active session. A queue acknowledgement does not mean a script ran. ChatGPT may separately request confirmation for actions; the device itself does not prompt per command.
 
 ## Troubleshooting
 

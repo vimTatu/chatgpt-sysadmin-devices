@@ -4,11 +4,19 @@ on:
   push:
     paths:
       - 'public/devices-agent.py'
+      - 'public/devices-routeros.rsc'
+      - 'lib/devices-server.ts'
+      - 'tests/devices.test.mjs'
+      - 'drizzle/**'
       - 'tests/test_agent.py'
       - '.github/workflows/agent-tests.yml'
   pull_request:
     paths:
       - 'public/devices-agent.py'
+      - 'public/devices-routeros.rsc'
+      - 'lib/devices-server.ts'
+      - 'tests/devices.test.mjs'
+      - 'drizzle/**'
       - 'tests/test_agent.py'
       - '.github/workflows/agent-tests.yml'
 permissions:
@@ -34,3 +42,14 @@ jobs:
         run: |
           sudo -n -H /usr/bin/python3 public/devices-agent.py --mode root --self-test
           sudo -n -H /usr/bin/python3 tests/test_agent.py
+  protocol:
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    steps:
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@249970729cb0ef3589644e2896645e5dc5ba9c38 # v6
+        with:
+          node-version: '22'
+      - run: node --experimental-strip-types tests/devices.test.mjs
