@@ -43,3 +43,10 @@ yarn-error.log*
 
 # OS metadata
 .DS_Store
+
+# Python caches and device credentials
+__pycache__/
+*.py[cod]
+credentials.json
+credentials.dpapi
+.credentials-*
