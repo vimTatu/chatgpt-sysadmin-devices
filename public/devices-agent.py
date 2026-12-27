@@ -21,8 +21,9 @@ import urllib.parse
 import urllib.request
 import uuid
 
-# Default for the published prototype. Other deployments must use --origin.
-ORIGIN = "https://devices-plus-vim-27.rustycustard9.chatgpt.site"
+# Default token-only relay for the published prototype. Other deployments use --origin.
+ORIGIN = "https://devices-agent-relay-vim.rustycustard9.chatgpt.site"
+LEGACY_ORIGIN = "https://devices-plus-vim-27.rustycustard9.chatgpt.site"
 WINDOWS = os.name == "nt"
 MAX_COMMAND = 4096
 MAX_OUTPUT_BYTES = 8000
@@ -106,10 +107,16 @@ def validate_config(conf):
     secret, site = conf.get("device_token"), conf.get("site_auth")
     if not isinstance(secret, str) or not re.fullmatch(r"[0-9a-f]{64}", secret):
         raise ValueError("Invalid device token")
-    if not isinstance(site, str) or not site or any(c.isspace() for c in site):
-        raise ValueError("Invalid Sites service-access credential")
-    return {"device_token": secret, "site_auth": site,
-            "origin": validate_origin(conf.get("origin", ORIGIN))}
+    origin = validate_origin(conf.get("origin", LEGACY_ORIGIN if site is not None else ORIGIN))
+    result = {"device_token": secret, "origin": origin}
+    # Existing direct-private-Site credentials still work. Never send a Site-wide
+    # bearer to the published relay or request one for ordinary enrollment.
+    if site is not None:
+        if (not isinstance(site, str) or not site or len(site) > 4096
+                or any(c.isspace() for c in site) or origin == ORIGIN):
+            raise ValueError("Invalid or unnecessary legacy Sites service-access credential")
+        result["site_auth"] = site
+    return result
 
 
 def require_root_owned(path, check_file=False):
@@ -170,22 +177,27 @@ class NoRedirect(urllib.request.HTTPRedirectHandler):
 CLIENT = urllib.request.build_opener(NoRedirect())
 
 
-def configure(origin):
+def configure(origin, legacy_site_access=False):
     origin = validate_origin(origin)
-    print("Target Site: " + origin)
-    print("Enter credentials locally. Never paste them into a chat or logs.")
+    print("Target agent endpoint: " + origin)
+    print("Enter the device token locally. Never paste it into a chat or logs.")
     secret = getpass.getpass("Device token from the Devices dashboard: ").strip()
-    site = getpass.getpass("Sites service-access bearer (not your ChatGPT password): ").strip()
-    conf = validate_config({"device_token": secret, "site_auth": site, "origin": origin})
+    values = {"device_token": secret, "origin": origin}
+    if legacy_site_access:
+        if origin == ORIGIN:
+            raise ValueError("Do not configure a Sites credential for the relay")
+        values["site_auth"] = getpass.getpass("Legacy private-Site service-access bearer: ").strip()
+    conf = validate_config(values)
     save_config(conf)
     return conf
 
 
 def post(path, payload, conf):
+    headers = {"Content-Type": "application/json", "X-Device-Token": conf["device_token"]}
+    if conf.get("site_auth") and conf["origin"] != ORIGIN:
+        headers["OAI-Sites-Authorization"] = "Bearer " + conf["site_auth"]
     req = urllib.request.Request(conf["origin"] + path,
-        data=json.dumps(payload).encode("utf-8"),
-        headers={"Content-Type": "application/json", "X-Device-Token": conf["device_token"],
-                 "OAI-Sites-Authorization": "Bearer " + conf["site_auth"]}, method="POST")
+        data=json.dumps(payload).encode("utf-8"), headers=headers, method="POST")
     with CLIENT.open(req, timeout=15) as res:
         if not res.headers.get("Content-Type", "").startswith("application/json"):
             raise ValueError("Expected JSON from Devices")
@@ -461,7 +473,8 @@ def main():
     modes = parser.add_mutually_exclusive_group()
     modes.add_argument("--configure", action="store_true", help="Enter and save credentials locally")
     modes.add_argument("--self-test", action="store_true", help="Test hostname locally without credentials")
-    parser.add_argument("--origin", help="Own Site's HTTPS origin; used with --configure")
+    parser.add_argument("--origin", help="Your agent relay HTTPS origin; used with --configure")
+    parser.add_argument("--legacy-site-access", action="store_true", help="Explicitly configure direct private-Site access (requires --configure and --origin)")
     parser.add_argument("--mode", choices=["diagnostics", "user", "root", "admin"], default="diagnostics",
                         help="Explicit session privileges; root/admin require an elevated OS token")
     duration = parser.add_mutually_exclusive_group()
@@ -470,6 +483,8 @@ def main():
     duration.add_argument("--always-on", action="store_true",
                           help="Keep the selected maintenance mode running via short renewable leases until stopped")
     args = parser.parse_args()
+    if args.legacy_site_access and (not args.configure or not args.origin):
+        parser.error("--legacy-site-access requires --configure and an explicit private-Site --origin")
     if args.origin and not args.configure:
         parser.error("--origin requires --configure")
     if args.session_minutes is not None and not 1 <= args.session_minutes <= MAX_SESSION_MINUTES:
@@ -485,7 +500,7 @@ def main():
         print(output.strip())
         return code
     try:
-        conf = configure(args.origin or ORIGIN) if args.configure else load_config()
+        conf = configure(args.origin or ORIGIN, args.legacy_site_access) if args.configure else load_config()
     except (OSError, ValueError, KeyError):
         print("Could not load or save credentials. Check the Site origin and run --configure.", file=sys.stderr, flush=True)
         return 78

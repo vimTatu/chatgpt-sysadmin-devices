@@ -41,7 +41,26 @@ class AgentTests(unittest.TestCase):
         with self.assertRaises(ValueError):
             agent.validate_config({**self.conf, "site_auth": "bad\nheader"})
         legacy = {k: v for k, v in self.conf.items() if k != "origin"}
-        self.assertEqual(agent.validate_config(legacy)["origin"], agent.ORIGIN)
+        self.assertEqual(agent.validate_config(legacy)["origin"], agent.LEGACY_ORIGIN)
+
+    def test_token_only_relay_configuration(self):
+        token = self.conf["device_token"]
+        self.assertEqual(agent.validate_config({"device_token": token}), {"device_token": token, "origin": agent.ORIGIN})
+        with self.assertRaises(ValueError):
+            agent.validate_config({**self.conf, "origin": agent.ORIGIN})
+        with patch.object(agent.getpass, "getpass", return_value=token) as prompt, patch.object(agent, "save_config") as save:
+            conf = agent.configure(agent.ORIGIN)
+            prompt.assert_called_once()
+            self.assertEqual(conf, {"device_token": token, "origin": agent.ORIGIN})
+            save.assert_called_once_with(conf)
+        with patch.object(agent.CLIENT, "open") as opener:
+            response=opener.return_value.__enter__.return_value
+            response.headers={"Content-Type":"application/json"}
+            response.read.return_value=b'{"job":null}'
+            agent.post("/api/agent/poll",{},conf)
+            request=opener.call_args.args[0]
+            self.assertEqual(request.get_header("X-device-token"),token)
+            self.assertIsNone(request.get_header("Oai-sites-authorization"))
 
     def test_roundtrip_config(self):
         with tempfile.TemporaryDirectory() as temp:

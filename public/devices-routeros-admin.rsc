@@ -1,24 +1,22 @@
 # ChatGPT Sysadmin Devices - native RouterOS v7 Administrator agent (preview).
 # Install only on a router you own/administer; follow the README, not /import.
-# Source name: chatgpt-devices-admin. Fill credentials locally and explicitly opt in.
+# Source name: chatgpt-devices-admin. Set the device token locally and explicitly opt in.
 # Full script/scheduler policies are assigned by the local administrator.
 # Never publish this source after inserting credentials.
-# A private Site and a dedicated bounded RAM-backed output folder are required.
+# A token-authenticated relay to an owner-private Site and a bounded RAM-backed output folder are required.
 # Accepted jobs execute native RouterOS console scripts without a local prompt.
 :local cdAdminOptIn false
-:local cdOrigin "https://YOUR-PRIVATE-SITE.example"
+:local cdOrigin "https://devices-agent-relay-vim.rustycustard9.chatgpt.site"
 :local cdToken "REPLACE_WITH_DEVICE_TOKEN"
-:local cdBearer "REPLACE_WITH_SITES_SERVICE_BEARER"
 
 :if ($cdAdminOptIn != true) do={ :error "Devices: Administrator mode must be enabled locally" }
 :if ([:len $cdToken] != 64 || !($cdToken ~ "^[0-9a-f]+\$")) do={ :error "Devices: configure a valid device token locally" }
-:if ($cdBearer = "REPLACE_WITH_SITES_SERVICE_BEARER" || [:len $cdBearer] < 1 || [:len $cdBearer] > 4096 || !($cdBearer ~ "^[A-Za-z0-9._~+/=-]+\$")) do={ :error "Devices: configure a valid service bearer locally" }
-:if (!($cdOrigin ~ "^https://[A-Za-z0-9.-]+(:[0-9]+)?\$") || $cdOrigin = "https://YOUR-PRIVATE-SITE.example") do={ :error "Devices: configure your exact private HTTPS Site origin" }
+:if (!($cdOrigin ~ "^https://[A-Za-z0-9.-]+(:[0-9]+)?\$") ) do={ :error "Devices: configure your exact HTTPS relay origin" }
 :if ([/system/script/job/print count-only as-value where script=[:jobname]] > 1) do={ :error "Devices: already running" }
 
 :global cdDevicesFailures
 :if ([:typeof $cdDevicesFailures] != "num") do={ :set cdDevicesFailures 0 }
-:local cdHeaders ("Content-Type:application/json,X-Device-Token:" . $cdToken . ",OAI-Sites-Authorization:Bearer " . $cdBearer)
+:local cdHeaders ("Content-Type:application/json,X-Device-Token:" . $cdToken)
 :local cdIdentity [/system/identity/get name]
 :local cdArch [/system/resource/get architecture-name]
 # Fail closed unless a bounded, dedicated tmpfs is mounted. Never spill output to flash.
@@ -249,5 +247,5 @@
     # Never log the HTTP headers, request body, raw remote reply or error string.
     :set cdDevicesAdminSession ""
     :set cdDevicesFailures ($cdDevicesFailures + 1)
-    :if (($cdDevicesFailures = 1) || (($cdDevicesFailures % 20) = 0)) do={ :log warning "Devices: HTTPS poll/result failed; check private Site, clock, certificates, enrollment and policies" }
+    :if (($cdDevicesFailures = 1) || (($cdDevicesFailures % 20) = 0)) do={ :log warning "Devices: HTTPS poll/result failed; check relay, clock, certificates, enrollment and policies" }
 }

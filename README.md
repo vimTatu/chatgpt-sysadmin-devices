@@ -7,7 +7,7 @@ Manage your own computers from ChatGPT using a lightweight agent and an MCP-enab
 ## Requirements
 
 - A ChatGPT account with access to ChatGPT Sites and permission to create a Sites-hosted MCP plugin.
-- An owner-private Site with D1 storage and a supported non-interactive Sites service-access credential for each agent.
+- An owner-private Devices Site with D1 storage and a separate public HTTPS agent relay. The relay holds the Site service credential server-side. Devices only receive their own enrollment token.
 - For the agent: Raspberry Pi OS/Debian Linux or Windows 10/11, Python 3.10+, an outbound internet connection, and a local user account. Linux root and Windows Administrator modes require the corresponding elevated OS token. The prototype uses only Python's standard library.
 - For the native MikroTik preview: recent RouterOS v7 with JSON serialization/deserialization, HTTPS Fetch, Scheduler, and a trusted TLS certificate chain. Python and containers are not required.
 - For development: Git, Node.js 22.13 or later, and npm.
@@ -26,6 +26,7 @@ Validate the prototype before deployment:
 
 ```bash
 node --experimental-strip-types tests/devices.test.mjs
+node tests/relay.test.mjs
 python3 tests/test_agent.py
 npx tsc --noEmit
 npm run build
@@ -37,11 +38,24 @@ The build produces a server-backed Site in `dist/server/`. The database schema a
 
 1. Create or select a Site that you own, using the supported ChatGPT Sites development and publishing workflow. Use this repository as the source for your implementation.
 2. In `.openai/hosting.json`, replace the original `project_id` with **your own Site's project ID**. Keep the `DB` D1 binding and the `mcp` capability. Apply the included database migrations through the Site deployment workflow.
-3. When enrolling an agent, use `--origin https://your-site.example` with the exact HTTPS origin of **your own Site**. The checked-in default is the author's private prototype; do not send credentials to it unless you own that Site. For a downloadable agent customized for your deployment, update `ORIGIN` in `public/devices-agent.py` before publishing.
+3. Deploy a separate token-protected relay (see [Relay deployment](#relay-deployment)) for your own private Site. Configure your downloaded agents with that relay's HTTPS origin, not the private dashboard origin. The checked-in default points to the author's relay; do not send credentials to it unless it belongs to your own deployment. For a self-hosted instance, update the default `ORIGIN` in `public/devices-agent.py`, the two `cdOrigin` values in the native RouterOS scripts, and the displayed endpoint in `app/page.tsx` before publishing.
 4. Publish the Site with access restricted to its owner. Publishing with the MCP capability creates or refreshes its associated ChatGPT plugin.
 5. Confirm that the Site dashboard loads while signed in and its plugin is available under **Plugins → Personal → Created by you**. Connect it if required.
 
-See OpenAI's [Hosting a plugin with ChatGPT Sites](https://help.openai.com/en/articles/20001547-hosting-a-plugin-with-chatgpt-sites) and [Plugins in ChatGPT](https://help.openai.com/en/articles/20001256-plugins-in-chatgpt) documentation. This repository does not yet include a one-click deploy script or an independent hosting backend.
+See OpenAI's [Hosting a plugin with ChatGPT Sites](https://help.openai.com/en/articles/20001547-hosting-a-plugin-with-chatgpt-sites) and [Plugins in ChatGPT](https://help.openai.com/en/articles/20001256-plugins-in-chatgpt) documentation. This repository includes the independently deployable relay Worker, but not a one-click Sites deployment script.
+
+#### Relay deployment
+
+The management Site stays **owner-private**. A separate internet-reachable, token-protected Worker exposes only the five device-agent endpoints: poll, start, result, decline and end_session. It forwards to the private Site; all device authorization, registry state, command queuing, session leases and revocation remain upstream. The relay does not expose a dashboard, enrollment, MCP, or management API; it does not accept client-supplied upstream destinations or forward inbound authorization/cookie/identity headers. It refuses redirects, limits request and response sizes, never caches responses, and does not retry requests that may already have applied. HTTPS protects both legs.
+
+To deploy your own relay:
+
+1. Create a separate Sites Worker project that you own. Use `relay/worker.mjs` as the Worker source (an ESM module exporting `default.fetch`), preserving the new Site's own project ID. Do not copy the management project's manifest.
+2. In the relay's **server-side production environment**, configure `PRIVATE_DEVICES_ORIGIN` to your own owner-private Devices Site's HTTPS origin and `SITES_SERVICE_BEARER` as a **secret** using the supported Sites service-access credential for that Site. Never put the bearer in Git, client code, logs or a device configuration. No device stores it in relay mode.
+3. Publish only this distinct agent relay with public network reachability; the device-specific secret is still mandatory. Keep the original management Site owner-private. No D1 database, browser UI or MCP capability is needed in the relay.
+4. Test that a missing or invalid device token fails, management paths return 404, and an enrolled device can check in. Set your clients' relay origin to this new public endpoint.
+
+For the author's published prototype, the relay is https://devices-agent-relay-vim.rustycustard9.chatgpt.site and is already set in the downloadable agents. A self-hosted installation must configure its own relay. If the upstream service credential expires or changes, update the relay's secret and redeploy it; devices do not need new credentials solely for that change. A broken upstream authorization is a retryable relay failure (503), not a revocation of every device. Device revocation is still immediate at the private Site.
 
 ### 3. Install and enroll an agent
 
@@ -81,26 +95,23 @@ If the `py` launcher is unavailable, use `python` instead. The self-test runs th
 1. Open your private Devices dashboard.
 2. Select **Add device**, enter a name such as `Raspberry Pi 4B` or `Windows PC`, and select **Create enrollment**.
 3. Copy the device token privately. It is displayed once and the initial enrollment expires after 15 minutes.
-4. Configure the agent with the exact HTTPS origin of your own private Site. Replace the example origin in the appropriate command below:
+4. Run the agent's configuration command. If you operate a different deployment, append `--origin https://your-agent-relay.example` with your own relay's exact HTTPS origin.
 
 Linux:
 
 ```bash
-python3 devices-agent.py --configure --origin https://your-site.example
+python3 devices-agent.py --configure
 ```
 
 Windows PowerShell:
 
 ```powershell
-py -3 .\devices-agent.py --configure --origin https://your-site.example
+py -3 .\devices-agent.py --configure
 ```
 
-The agent displays the selected origin, then prompts for two separate credentials:
+Enter only the **device token** from the dashboard. The default hosted agent already knows the relay's origin. No ChatGPT password, API key, cookie or Sites service bearer is required. The relay handles private Site authentication on the server. Never paste the device token into chat, logs or Git.
 
-- **Device token:** the token generated by the dashboard.
-- **Sites service-access bearer:** a credential issued through a supported private-Sites service access mechanism for your Site. This is not your device token, ChatGPT password, session cookie, or a generic OpenAI API key.
-
-**Enrollment blocker:** the prototype does not provision or distribute the Sites service credential. If you cannot obtain a supported credential for your Site, a separately authenticated outbound relay is required. Do not make the private device-management Site public as a workaround; never paste either credential into a chat, terminal history, Git commits, or logs.
+Existing Python direct-private-Site configurations remain compatible. To migrate, stop the old agent, reconfigure using a fresh enrollment token if the old token is unavailable, confirm the new connection, then revoke the superseded enrollment. If intentionally using legacy direct access to a private Site, specify `--configure --origin https://your-private-site.example --legacy-site-access` (only then is a manual service credential required). Prefer relay mode.
 
 Credentials are kept in the current user's profile:
 
@@ -149,7 +160,7 @@ Review the agent source and install a root-owned copy so the elevated process do
 ```bash
 sudo install -d -m 0755 -o root -g root /opt/devices-agent
 sudo install -m 0644 -o root -g root devices-agent.py /opt/devices-agent/devices-agent.py
-sudo -H python3 /opt/devices-agent/devices-agent.py --mode root --configure --origin https://your-site.example
+sudo -H python3 /opt/devices-agent/devices-agent.py --mode root --configure
 ```
 
 Use the device token for a new enrollment in root mode. Root mode uses root's private credentials under `/root/.config/devices-agent/` on standard Debian systems, separate from your normal user's configuration. You can reuse the same enrollment later using the saved root credentials:
@@ -278,15 +289,11 @@ RouterOS can run its own scripts on a persistent scheduler and make outbound HTT
 
    If Fetch or Scheduler is restricted by device-mode, consult the vendor manual; any feature change must be authorized locally and can require physical confirmation and a reboot. Never disable certificate validation.
 
-2. Enroll a device in your own private Devices dashboard, e.g. **MikroTik hAP ac³**, and copy its one-time device token. As with the Python agent, a separately supported, non-interactive Sites service-access bearer is required. This is not a ChatGPT login password, browser cookie, API key, or session token. The deployed prototype's actual service-access credential issuance and real-router enrollment still require validation.
+2. Enroll a device in your own private Devices dashboard, e.g. **MikroTik hAP ac³**, and copy its device token. The native script contacts the token-protected relay and requires no Sites service bearer. Real-router execution still requires validation.
 
-3. For read-only mode, download [devices-routeros.rsc](public/devices-routeros.rsc). In WinBox, open **System → Scripts → Add**, name the script `chatgpt-devices`, and select only the `read,test` policies. Leave **Don't Require Permissions** unchecked. Paste the file's script body into Source (do not import the file as a configuration). Edit these three local values:
+3. For read-only mode, download [devices-routeros.rsc](public/devices-routeros.rsc). In WinBox, open **System → Scripts → Add**, name the script `chatgpt-devices`, and select only the `read,test` policies. Leave **Don't Require Permissions** unchecked. Paste the file's script body into Source (do not import the file as a configuration). Edit only `cdToken` with the device token from step 2. The relay origin is already set. For a self-hosted deployment, set `cdOrigin` to your own relay HTTPS origin without a trailing slash.
 
-   - `cdOrigin`: your own private Site's exact HTTPS origin, without a trailing slash.
-   - `cdToken`: the device token from step 2.
-   - `cdBearer`: the supported Site service-access bearer from step 2.
-
-   **Credential storage:** RouterOS script source contains these credentials in plaintext. Users who can access the script or router backups may be able to read them. Use a dedicated private router and protect script access/backups. Never publish, export, screenshot or paste the populated script into chat. Do not grant `write`, `reboot`, `policy`, or `sensitive` to the read-only agent. For full access, use the separate Administrator source below. If your RouterOS release reports insufficient Fetch permissions, check the approved local permissions and its version-specific documentation rather than enabling every policy or bypassing checks.
+   **Credential storage:** RouterOS script source contains the device token in plaintext. Users who can access the script or router backups may be able to read them. Use a dedicated private router and protect script access/backups. Never publish, export, screenshot or paste the populated script into chat. Do not grant `write`, `reboot`, `policy`, or `sensitive` to the read-only agent. For full access, use the separate Administrator source below. If your RouterOS release reports insufficient Fetch permissions, check the approved local permissions and its version-specific documentation rather than enabling every policy or bypassing checks.
 
 4. Run once from the terminal and check the private dashboard for an Online device, mode **RouterOS diagnostics**:
 
@@ -312,7 +319,7 @@ RouterOS can run its own scripts on a persistent scheduler and make outbound HTT
    /system/script/remove [find name="chatgpt-devices"]
    ```
 
-   Dashboard revocation rejects subsequent agent requests; it does not automatically remove or disable the router's scheduler. Rotate the service credential if it was exposed.
+   Dashboard revocation rejects subsequent agent requests; it does not automatically remove or disable the router's scheduler. Revoke an exposed device token and create a new enrollment.
 
 Supported diagnostics (via **Router diagnostics** in the dashboard, or `run_routeros_diagnostic` followed by `get_job_result`):
 
@@ -351,7 +358,7 @@ The separate [`devices-routeros-admin.rsc`](public/devices-routeros-admin.rsc) s
 
    Confirm the disk is mounted at `chatgpt-devices-output` and the RAM limit is set. Do not substitute a flash directory; the agent refuses to start unless it finds the dedicated, bounded tmpfs.
 
-4. In WinBox, open **System → Scripts → Add**. Name it `chatgpt-devices-admin`. Paste the body of the downloaded Administrator script into Source. Locally set `cdOrigin`, `cdToken`, `cdBearer` as described for diagnostics, and explicitly change `cdAdminOptIn` from `false` to `true`.
+4. In WinBox, open **System → Scripts → Add**. Name it `chatgpt-devices-admin`. Paste the body of the downloaded Administrator script into Source. Locally set `cdToken` (and `cdOrigin` only if using your own relay) as described for diagnostics, and explicitly change `cdAdminOptIn` from `false` to `true`.
 5. For full administration, assign the script policies `ftp,reboot,read,write,policy,test,password,sniff,sensitive,romon`, the complete script/scheduler policy set documented for RouterOS v7. Leave **Don't Require Permissions** unchecked. The local operator must already have the corresponding authority. Review the script before enabling it. All future jobs run with those policies; use the diagnostics agent instead when full authority is not needed.
 6. Run a single invocation with the script's configured permissions:
 
@@ -402,7 +409,7 @@ For a blocked agent, inspect the RouterOS job list and resulting configuration l
 :global cdDevicesAdminSession; :set cdDevicesAdminSession ""
 ```
 
-**Verification status:** the server protocol and static source contracts are tested. The Administrator script itself has not yet run on actual hardware/CHR; validate execution, output capture, error/timeout behavior, reboot startup and full-policy permissions on your version. A supported Sites service-access bearer is still required for actual enrollment. Never copy the bearer into public GitHub files or chats. See [RouterOS script permissions and execution](https://manual.mikrotik.com/docs/developer-guides/scripting/), [RAM-backed output storage](https://manual.mikrotik.com/docs/hardware/disks/), and [configuration backup/recovery](https://manual.mikrotik.com/docs/getting-started/configuration-management/).
+**Verification status:** the server protocol and static source contracts are tested. The Administrator script itself has not yet run on actual hardware/CHR; validate execution, output capture, error/timeout behavior, reboot startup and full-policy permissions on your version. Enrollment uses only the per-device token; the relay retains the service credential server-side. Never copy that credential into public GitHub files or chats. See [RouterOS script permissions and execution](https://manual.mikrotik.com/docs/developer-guides/scripting/), [RAM-backed output storage](https://manual.mikrotik.com/docs/hardware/disks/), and [configuration backup/recovery](https://manual.mikrotik.com/docs/getting-started/configuration-management/).
 
 ### 6. Test from ChatGPT
 
@@ -422,7 +429,8 @@ The tools are `list_devices`, `run_hostname`, `run_routeros_diagnostic`, `run_co
 
 | Symptom | Check |
 | --- | --- |
-| `401` / `403` from the agent | Correct Site origin, platform-issued service credential, and non-revoked device token. |
+| `503` from the relay | Check relay deployment and server-side Sites authentication; no token rotation is normally needed. |
+| `401` / `403` from the agent | Correct relay origin and non-revoked device token; for legacy direct access, check the Site service credential. |
 | Device stays pending | Complete initial enrollment within 15 minutes; check outbound HTTPS and the device's clock. |
 | Device goes offline | Restart the agent in the intended mode. During a long-running command it may temporarily appear offline; heartbeats resume after the command finishes. |
 | Command remains queued or running | Check the active session and job status. Queued/claimed jobs expire after two minutes; running jobs expire after six minutes. Jobs are never silently replayed. |
@@ -441,11 +449,10 @@ The tools are `list_devices`, `run_hostname`, `run_routeros_diagnostic`, `run_co
 
 ## Automated tests
 
-The [Agent tests workflow](.github/workflows/agent-tests.yml) runs the same Python test suite on Linux and Windows. The Windows runner additionally tests real DPAPI encryption/decryption and the system hostname executable. Both runners exercise a harmless native shell script and bounded output, plus privilege-mode and session validation. The server tests cover owner and device isolation, elevated-mode checks, expiry, cancellation and no replay. Real elevated-device enrollment, background boot startup and live repairs are not yet verified.
+The [Agent tests workflow](.github/workflows/agent-tests.yml) runs the same Python test suite on Linux and Windows. The Windows runner additionally tests real DPAPI encryption/decryption and the system hostname executable. Both runners exercise a harmless native shell script and bounded output, plus privilege-mode and session validation. The server tests cover owner and device isolation, elevated-mode checks, expiry, cancellation and no replay. Relay tests cover path and method restrictions, token headers, bounded JSON, credential non-disclosure, and upstream failure handling. Real elevated-device enrollment, background boot startup and live repairs are not yet verified.
 
 ## Roadmap
 
-- Secure, supported non-interactive enrollment without distributing broad platform credentials.
 - Validate Linux systemd and Windows Task Scheduler startup on real devices; add and validate macOS support.
 - Native **Devices** sidebar integration and more granular audit/session controls.
 - Validate support across ChatGPT Plus, Pro and Business.
